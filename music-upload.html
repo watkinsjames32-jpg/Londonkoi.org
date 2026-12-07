@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><style>[hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;background:#fff8e9;color:#171218;font:16px/1.55 Arial,sans-serif}main{max-width:600px;margin:40px auto;padding:32px;background:#fffdf7;border:3px solid #171218;box-shadow:8px 8px 0 #17121844}h1{line-height:1.1;color:#d7334a}button,a.btn{display:inline-block;background:#62ddd1;color:#171218;border:3px solid #171218;padding:12px 18px;margin:10px 0;font:900 16px Arial;cursor:pointer;text-decoration:none}button:disabled{opacity:.5;cursor:wait}input{display:block;width:100%;margin:8px 0 20px;padding:12px;border:2px solid #171218}a{color:#171218}#message{overflow-wrap:anywhere}@media(max-width:640px){main{margin:20px 16px;padding:22px}}</style><meta name="robots" content="noindex,nofollow"><title>Music upload | London Koi</title></head><body><main>
+<p><strong>LONDON KOI • STORE ADMIN</strong></p><h1>Upload FaceTime MP3</h1><p>Upload the original, authorized full song (MP3, up to 12 MB). The file is stored privately, not in the public website repository. The upload will not replace a file that is already stored.</p>
+<form id="form"><label for="secret">Private music upload key</label><input id="secret" type="password" autocomplete="off" required minlength="32"><label for="file">FaceTime MP3</label><input id="file" type="file" accept=".mp3,audio/mpeg" required><button id="submit" type="submit">Upload music</button></form><p id="message" role="status" aria-live="polite"></p><p><a href="/#music">Return to music store</a></p></main>
+<script>
+const form=document.getElementById("form"), message=document.getElementById("message"), submit=document.getElementById("submit");
+form.addEventListener("submit",async e=>{
+  e.preventDefault();const file=document.getElementById("file").files[0], input=document.getElementById("secret"), secret=input.value; input.value="";
+  if(!file||file.size>12*1024*1024){message.textContent="Choose an MP3 smaller than 12 MB.";return;}
+  submit.disabled=true; message.textContent="Uploading privately...";
+  try {
+    const chunkSize=3*1024*1024,id=crypto.randomUUID(),total=Math.ceil(file.size/chunkSize);
+    const headers={Authorization:"Bearer "+secret,"Content-Type":"audio/mpeg"};
+    const request=async(action,body,extra="")=>{
+      const res=await fetch("/api/music-checkout?action="+action+"&id="+id+"&total="+total+extra,{method:"POST",headers,body});
+      const data=await res.json();if(!res.ok||!data.success)throw new Error(data.error||"Upload failed.");return data;
+    };
+    for(let index=0;index<total;index++){message.textContent="Uploading part "+(index+1)+" of "+total+"...";await request("upload",file.slice(index*chunkSize,(index+1)*chunkSize),"&index="+index);}
+    message.textContent="Saving full MP3 privately...";const data=await request("finish-upload");message.textContent="File stored successfully in "+data.mode+" mode.";form.reset();
+  }
+  catch(e){message.textContent=e.message;}finally{submit.disabled=false;}
+});
+</script></body></html>
