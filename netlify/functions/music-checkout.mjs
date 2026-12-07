@@ -4,7 +4,8 @@ import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 const PRICE = "0.99";
 const SKU = "londonkoi-facetime-single-v1";
 const FILE = "facetime.mp3";
-const MAX_UPLOAD = 4 * 1024 * 1024;
+const CHUNK = 3 * 1024 * 1024;
+const MAX_UPLOAD = 12 * 1024 * 1024;
 const DAY = 86400;
 const env = name => Netlify.env.get(name);
 const json = (status, data) => new Response(JSON.stringify(data), {status, headers: {
@@ -96,18 +97,34 @@ export default async function handler(request) {
     }
     if(request.method!=="POST") return json(405,{error:"Method not allowed"});
     if(request.headers.get("origin")!==s.origin) return json(403,{error:"Invalid origin"});
-    if(action==="upload") {
+    if(action==="upload" || action==="finish-upload") {
       const admin=env("MUSIC_UPLOAD_SECRET");
       if(!admin || admin.length<32 || !equal(request.headers.get("authorization")||"","Bearer "+admin)) return json(403,{error:"Unauthorized"});
-      const len=Number(request.headers.get("content-length"));
-      if(len>MAX_UPLOAD) return json(413,{error:"File exceeds 4 MB."});
-      const file=await request.arrayBuffer(), bytes=new Uint8Array(file);
-      if(file.byteLength<128 || file.byteLength>MAX_UPLOAD ||
-        !((bytes[0]===73 && bytes[1]===68 && bytes[2]===51) || (bytes[0]===255 && (bytes[1]&224)===224))) return json(400,{error:"Upload a valid MP3 under 4 MB."});
-      const existing=await s.store.getMetadata(FILE);
-      if(existing) return json(409,{error:"A music file is already stored. Contact the site administrator to replace it."});
-      const saved=await s.store.set(FILE,file,{onlyIfNew:true,metadata:{contentType:"audio/mpeg",size:file.byteLength}});
-      if(!saved.modified) return json(409,{error:"A music file is already stored."});
+      const id=url.searchParams.get("id"), total=Number(url.searchParams.get("total"));
+      if(!/^[a-f0-9-]{36}$/.test(id||"")||!Number.isInteger(total)||total<1||total>4) return json(400,{error:"Invalid upload session."});
+      if(await s.store.getMetadata(FILE)) return json(409,{error:"A music file is already stored."});
+      const chunkKey = i => "upload-"+id+"-"+i;
+      if(action==="upload") {
+        const i=Number(url.searchParams.get("index")), len=Number(request.headers.get("content-length"));
+        if(!Number.isInteger(i)||i<0||i>=total||len>CHUNK) return json(400,{error:"Invalid upload chunk."});
+        const data=await request.arrayBuffer(), bytes=new Uint8Array(data);
+        if(!data.byteLength||data.byteLength>CHUNK||(i<total-1&&data.byteLength!==CHUNK)) return json(400,{error:"Invalid chunk size."});
+        if(i===0&&!(bytes[0]===73&&bytes[1]===68&&bytes[2]===51||bytes[0]===255&&(bytes[1]&224)===224))return json(400,{error:"Choose a valid MP3."});
+        await s.store.set(chunkKey(i),data);
+        return json(200,{success:true});
+      }
+      const chunks=[];let size=0;
+      for(let i=0;i<total;i++){
+        const chunk=await s.store.get(chunkKey(i),{type:"arrayBuffer"});
+        if(!chunk) return json(409,{error:"An upload chunk is missing."});
+        chunks.push(chunk); size+=chunk.byteLength;
+      }
+      if(size<128||size>MAX_UPLOAD)return json(400,{error:"Invalid MP3 size."});
+      const file=new Uint8Array(size); let offset=0;
+      for(const chunk of chunks){file.set(new Uint8Array(chunk),offset);offset+=chunk.byteLength;}
+      const saved=await s.store.set(FILE,file.buffer,{onlyIfNew:true,metadata:{contentType:"audio/mpeg",size}});
+      if(!saved.modified)return json(409,{error:"A music file is already stored."});
+      for(let i=0;i<total;i++){try{await s.store.delete(chunkKey(i));}catch{}}
       return json(200,{success:true,mode:s.mode});
     }
     if(action==="create") {
@@ -138,7 +155,10 @@ export default async function handler(request) {
         details=await paypal(s,"/v2/checkout/orders/"+order);
       }
       if(!details.ok||!paid(details.data)) return json(409,{error:"Payment not confirmed yet. Check again instead of purchasing again."});
-      const ticket=issue(s,"download",order,2*DAY);
+      const captureTime=Date.parse(details.data.purchase_units[0].payments.captures[0].create_time);
+      const expiry=Math.floor(captureTime/1000)+2*DAY;
+      if(!Number.isFinite(expiry)||expiry<=Math.floor(Date.now()/1000))return json(409,{error:"Download window expired or capture time unavailable. Contact London Koi with your receipt."});
+      const ticket=sign(s,"download",order,expiry);
       const downloadUrl=s.origin+"/api/music-checkout?action=download&order="+encodeURIComponent(order)+"&ticket="+encodeURIComponent(ticket);
       const emailed=await emailReceipt(s,details.data,downloadUrl);
       return json(200,{success:true,downloadUrl,emailed,order,amount:PRICE});
