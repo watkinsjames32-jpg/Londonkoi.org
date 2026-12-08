@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="Payment successful - London Koi Official Website">
   <meta name="theme-color" content="#ff5b6e">
@@ -171,7 +172,7 @@
           <span class="receipt-value" id="orderId">—</span>
         </div>
         <div class="receipt-row">
-          <span class="receipt-label">Email:</span>
+          <span class="receipt-label">Item:</span>
           <span class="receipt-value" id="payer">—</span>
         </div>
         <div class="receipt-row">
@@ -197,9 +198,9 @@
     
     <div id="error" class="success-card" style="display:none;">
       <div style="font-size: 40px; margin-bottom: 20px;">⚠️</div>
-      <h1 style="color: #c62828;">Payment Failed</h1>
+      <h1 style="color: #c62828;">Payment Not Confirmed</h1>
       <div class="error-message" id="errorMessage">
-        Something went wrong. Please try again.
+        If you have already paid, do not place another order. Retry this page or contact the store with your PayPal order ID.
       </div>
       <button class="btn btn-secondary" onclick="window.location.href='/#music'">
         Return to Store
@@ -210,9 +211,10 @@
   <script>
     (async () => {
       const urlParams = new URLSearchParams(window.location.search);
+      const state = urlParams.get("state");
       const orderId = urlParams.get("token"); // PayPal returns "token" as the order ID
 
-      if (!orderId) {
+      if (!orderId || !state) {
         showError("No order ID found. Payment may have been cancelled.");
         return;
       }
@@ -224,7 +226,7 @@
         const response = await fetch("/api/paypal-capture-order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ orderId })
+          body: JSON.stringify({ orderId, state })
         });
 
         const result = await response.json();
@@ -239,7 +241,7 @@
         document.getElementById("success").style.display = "block";
         
         document.getElementById("orderId").textContent = result.orderId;
-        document.getElementById("payer").textContent = result.payer || "N/A";
+        document.getElementById("payer").textContent = result.product || "N/A";
         document.getElementById("amount").textContent = `$${result.amount} USD`;
 
         // Show download button if available
@@ -254,7 +256,7 @@
         }
       } catch (error) {
         console.error("Payment processing error:", error);
-        showError(error.message);
+        showError("Unable to verify payment. Reload this page to retry; do not pay again if already charged.");
       }
     })();
 

@@ -1,159 +1,30 @@
-// PayPal Create Order Function
-// This endpoint creates a PayPal order for checkout
+import { productFor, json, musicStore, accessToken, paypal, nonce, sign, env } from "../lib/checkout.mjs";
 
-function paypalBaseUrl() {
-  const mode = Netlify.env.get("PAYPAL_MODE") || "sandbox";
-  if (mode !== "sandbox" && mode !== "live") throw new Error("Invalid PAYPAL_MODE");
-  return mode === "live" ? "https://api-m.paypal.com" : "https://api-m.sandbox.paypal.com";
-}
-
-async function getPayPalAccessToken() {
-  const clientId = Netlify.env.get("PAYPAL_CLIENT_ID");
-  const clientSecret = Netlify.env.get("PAYPAL_CLIENT_SECRET");
-  if (!clientId || !clientSecret) {
-    throw new Error("PayPal credentials not configured");
-  }
-
-  const auth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const url = `${paypalBaseUrl()}/v1/oauth2/token`;
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${auth}`,
-      "Content-Type": "application/x-www-form-urlencoded"
-    },
-    body: "grant_type=client_credentials"
-  });
-
-  if (!response.ok) {
-    throw new Error(`PayPal auth failed: ${response.statusText}`);
-  }
-
-  const data = await response.json();
-  return data.access_token;
-}
-
-const PRODUCTS = {
-  facetime_remix: {
-    name: "FaceTime Remix",
-    price: "4.99",
-    description: "Digital track"
-  },
-  ride_the_wave: {
-    name: "Ride the Wave",
-    price: "9.99",
-    description: "Digital track"
-  },
-  be_great: {
-    name: "Be Great",
-    price: "7.99",
-    description: "Digital track"
-  },
-  london_koi_tee: {
-    name: "Koi Ware T-Shirt",
-    price: "24.99",
-    description: "Official London Koi merchandise"
-  }
-};
-
-export default async (request) => {
-  if (request.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { "Content-Type": "application/json" }
-    });
-  }
-
+export default async function handler(req) {
+  if(req.method!=="POST") return json({error:"Method not allowed"},405);
   try {
-    const { productId } = await request.json();
-    const quantity = 1;
-
-    if (!productId || !PRODUCTS[productId]) {
-      return new Response(JSON.stringify({ error: "Invalid product ID" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
-    }
-
-    const product = PRODUCTS[productId];
-    const totalPrice = (parseFloat(product.price) * quantity).toFixed(2);
-
-    const accessToken = await getPayPalAccessToken();
-    const createOrderResponse = await fetch(`${paypalBaseUrl()}/v2/checkout/orders`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        intent: "CAPTURE",
-        purchase_units: [
-          {
-            amount: {
-              currency_code: "USD",
-              value: totalPrice,
-              breakdown: {
-                item_total: {
-                  currency_code: "USD",
-                  value: totalPrice
-                }
-              }
-            },
-            items: [
-              {
-                name: product.name,
-                description: product.description,
-                quantity: String(quantity),
-                unit_amount: {
-                  currency_code: "USD",
-                  value: product.price
-                }
-              }
-            ],
-            custom_id: JSON.stringify({
-              productId,
-              downloadUrl: product.downloadUrl || null
-            })
-          }
-        ],
-        application_context: {
-          return_url: "https://londonkoi.org/payment-success.html",
-          cancel_url: "https://londonkoi.org/#music",
-          user_action: "PAY"
-        }
-      })
+    const {productId}=await req.json();
+    const product=typeof productId==="string" && productFor(productId);
+    if(!product) return json({error:"Invalid product"},400);
+    // Never accept a music payment unless the full private MP3 is available.
+    if(product.file && !(await musicStore().getMetadata(product.file))) return json({error:"This download is not available yet. Please check back soon."},503);
+    const state=nonce();
+    const token=sign({purpose:"checkout",state,exp:Date.now()+24*60*60*1000});
+    const access=await accessToken();
+    const amount={currency_code:"USD",value:product.price};
+    const configuredOrigin=env("PAYPAL_RETURN_ORIGIN");
+    const origin=env("PAYPAL_MODE")==="sandbox"&&configuredOrigin ? new URL(configuredOrigin).origin : "https://londonkoi.org";
+    if(!origin.startsWith("https://")) throw Error("Return origin must use HTTPS");
+    const response=await paypal(access,"/v2/checkout/orders","POST",{
+      intent:"CAPTURE",
+      purchase_units:[{reference_id:productId,custom_id:state,amount:{...amount,breakdown:{item_total:amount}},items:[{name:product.name,quantity:"1",unit_amount:amount,category:product.file?"DIGITAL_GOODS":"PHYSICAL_GOODS"}]}],
+      payment_source:{paypal:{experience_context:{return_url:origin+"/payment-success.html?state="+encodeURIComponent(token),cancel_url:origin+"/#music",user_action:"PAY_NOW",shipping_preference:product.file?"NO_SHIPPING":"GET_FROM_FILE"}}}
     });
-
-    if (!createOrderResponse.ok) {
-      const error = await createOrderResponse.json();
-      console.error("PayPal create order failed:", error);
-      return new Response(JSON.stringify({ error: "Failed to create PayPal order" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
-    }
-
-    const orderData = await createOrderResponse.json();
-    const approvalLink = orderData.links?.find((link) => link.rel === "approve");
-
-    if (!approvalLink?.href || !orderData.id) throw new Error("PayPal approval link missing");
-
-    return new Response(JSON.stringify({
-      success: true,
-      orderId: orderData.id,
-      approvalUrl: approvalLink?.href
-    }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" }
-    });
-  } catch (error) {
-    console.error("PayPal create order error:", error);
-    return new Response(JSON.stringify({ error: error.message === "PayPal credentials not configured" ? "PayPal credentials not configured" : "PayPal checkout unavailable" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" }
-    });
-  }
-};
-
-export const config = { path: "/api/paypal-create-order", method: ["POST"] };
+    if(!response.ok) return json({error:"Unable to create PayPal order"},502);
+    const order=await response.json();
+    const approval=order.links?.find(link=>["payer-action","approve"].includes(link.rel))?.href;
+    if(!approval||!order.id) throw Error("Approval link missing");
+    return json({success:true,orderId:order.id,approvalUrl:approval});
+  } catch(e){console.error("Create order:",e.message);return json({error:"PayPal checkout unavailable"},503);}
+}
+export const config={path:"/api/paypal-create-order",method:"POST"};

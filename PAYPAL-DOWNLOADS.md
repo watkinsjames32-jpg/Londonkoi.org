@@ -1,0 +1,9 @@
+# PayPal music delivery setup
+
+The full tracks must NEVER be committed to this public repository. Store them as private Netlify Blobs objects in the site-wide store `paid-music`, with keys `facetime-remix.mp3`, `ride-the-wave.mp3`, and `be-great.mp3`. Keep the public preview files unchanged. Use the Netlify CLI's documented blobs:set command with the local song files and the intended project selected. Verify each file is the full original MP3 and each object exists before publishing.
+
+Configure Functions-scoped environment variables PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, and PAYPAL_MODE (sandbox for test, live for real purchases). For sandbox testing in a deploy preview, set PAYPAL_RETURN_ORIGIN to that preview's HTTPS origin. In live mode, the return is always londonkoi.org. Optional MUSIC_DOWNLOAD_SECRET should be a stable random secret; otherwise the PayPal secret signs checkout and download tokens. Never commit secrets. Enable live mode only after testing successful and canceled sandbox orders, missing files, pending capture, replay, incorrect product/amount, expired credentials and download, and a complete MP3 download. Do not run a live payment merely to test without explicit purchase approval.
+
+The checkout state is signed and bound to the order via PayPal's custom_id. Capture is verified server-side and the download ticket expires in 24 hours; the original return URL can be retried within 24 hours of checkout. Downloads re-verify the order's paid status and stream the selected private object. A missing file blocks new purchases before they are created. No full track is served publicly.
+
+FaceTime's displayed minimum $1.50 becomes fixed $1.50 for PayPal (the old inactive PayPal catalog had $4.99); confirm this before launch. Ride The Wave and Be Great keep current storefront prices. The T-shirt continues to use PayPal with shipping. No email delivery is implemented; the song is delivered on the payment confirmation page.
