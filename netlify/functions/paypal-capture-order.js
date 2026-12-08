@@ -1,123 +1,34 @@
-// PayPal Capture Order Function
-// This endpoint captures (completes) a PayPal order after user approval
-
-function paypalBaseUrl() {
-  const mode = Netlify.env.get("PAYPAL_MODE") || "sandbox";
-  if (mode !== "sandbox" && mode !== "live") throw new Error("Invalid PAYPAL_MODE");
-  return mode === "live" ? "https://api-m.paypal.com" : "https://api-m.sandbox.paypal.com";
-}
-
-async function getPayPalAccessToken() {
-  const clientId = Netlify.env.get("PAYPAL_CLIENT_ID");
-  const clientSecret = Netlify.env.get("PAYPAL_CLIENT_SECRET");
-  if (!clientId || !clientSecret) {
-    throw new Error("PayPal credentials not configured");
-  }
-
-  const auth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const url = `${paypalBaseUrl()}/v1/oauth2/token`;
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Authorization": `Basic ${auth}`,
-      "Content-Type": "application/x-www-form-urlencoded"
-    },
-    body: "grant_type=client_credentials"
-  });
-
-  if (!response.ok) {
-    throw new Error(`PayPal auth failed: ${response.statusText}`);
-  }
-
-  const data = await response.json();
-  return data.access_token;
-}
-
-export default async (request) => {
-  // Only allow POST requests
-  if (request.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { "Content-Type": "application/json" }
-    });
-  }
-
+import { access, base, sign, equal, verifiedProduct, products, json, asset } from '../lib/paypal.mjs';
+export default async request => {
+  if(request.method!=='POST') return json({error:'Method not allowed'},405);
   try {
-    const { orderId } = await request.json();
-
-    if (typeof orderId !== "string" || !/^[A-Z0-9-]{10,40}$/i.test(orderId)) {
-      return new Response(JSON.stringify({ error: "Order ID required" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
+    const {orderId}=await request.json();
+    if(typeof orderId!=='string'||! /^[A-Z0-9-]{10,40}$/i.test(orderId)) return json({error:'Invalid order'},400);
+    const nonce=request.headers.get('cookie')?.split(';').map(v=>v.trim()).find(v=>v.startsWith('lk_order_'+orderId+'='))?.split('=')[1];
+    if(!nonce || !/^[a-f0-9]{64}$/.test(nonce)) return json({error:'Order session missing'},403);
+    const token=await access(), url=base()+'/v2/checkout/orders/'+encodeURIComponent(orderId);
+    const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
+    const lookup=await fetch(url,{headers});
+    if(!lookup.ok) return json({error:'Order verification failed'},400);
+    let order=await lookup.json(), meta;
+    try {meta=JSON.parse(order.purchase_units[0].custom_id);} catch {return json({error:'Invalid order metadata'},400);}
+    if(!equal(meta.nonceHash,sign(nonce)) || !Object.hasOwn(products,meta.productId)) return json({error:'Order session mismatch'},403);
+    if(order.status==='APPROVED') {
+      const r=await fetch(url+'/capture',{method:'POST',headers:{...headers,'PayPal-Request-Id':orderId}});
+      if(!r.ok) return json({error:'Payment capture failed'},400);
+      order=await r.json();
     }
-
-    // Get PayPal access token
-    const accessToken = await getPayPalAccessToken();
-    // Capture the order
-    const captureResponse = await fetch(
-      `${paypalBaseUrl()}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`,
-      {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${accessToken}`,
-          "Content-Type": "application/json"
-        }
-      }
-    );
-
-    if (!captureResponse.ok) {
-      const error = await captureResponse.json();
-      console.error("PayPal capture failed:", error);
-      return new Response(JSON.stringify({ error: "Payment capture failed" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
+    const id=verifiedProduct(order);
+    if(!id || id!==meta.productId) return json({error:'Payment not verified'},400);
+    const p=products[id];
+    let downloadUrl=null;
+    if(p.file) {
+      asset(p);
+      const expires=Date.now()+15*60*1000;
+      const payload=orderId+'.'+id+'.'+expires;
+      downloadUrl='/api/music-download?token='+encodeURIComponent(payload+'.'+sign(payload+'.'+nonce));
     }
-
-    const captureData = await captureResponse.json();
-
-    // Verify payment was successful
-    if (captureData.status !== "COMPLETED" || captureData.purchase_units?.[0]?.payments?.captures?.[0]?.status !== "COMPLETED") {
-      return new Response(JSON.stringify({ error: "Payment not completed" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
-    }
-
-    // Extract download info from custom_id
-    let downloadUrl = null;
-    if (captureData.purchase_units?.[0]?.custom_id) {
-      try {
-        const customData = JSON.parse(captureData.purchase_units[0].custom_id);
-        downloadUrl = customData.downloadUrl;
-      } catch (e) {
-        console.error("Failed to parse custom_id:", e);
-      }
-    }
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        orderId,
-        status: captureData.status,
-        amount: captureData.purchase_units?.[0]?.amount?.value,
-        payer: captureData.payer?.email_address,
-        downloadUrl
-      }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }
-    );
-  } catch (error) {
-    console.error("PayPal capture order error:", error);
-    return new Response(JSON.stringify({ error: error.message === "PayPal credentials not configured" ? "PayPal credentials not configured" : "Payment verification unavailable" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" }
-    });
-  }
+    return json({success:true,orderId,status:'COMPLETED',amount:p.price,downloadUrl});
+  } catch(e) { console.error('Payment verification:',e.message); return json({error:'Payment verification unavailable'},500); }
 };
-
-export const config = { path: "/api/paypal-capture-order", method: ["POST"] };
+export const config={path:'/api/paypal-capture-order',method:['POST']};
