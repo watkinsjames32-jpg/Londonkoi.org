@@ -1,3 +1,4 @@
+import { productFor, verify, sign, verifiedCapture, json } from "../lib/music.mjs";
 // PayPal Capture Order Function
 // This endpoint captures (completes) a PayPal order after user approval
 
@@ -35,89 +36,39 @@ async function getPayPalAccessToken() {
 }
 
 export default async (request) => {
-  // Only allow POST requests
-  if (request.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { "Content-Type": "application/json" }
-    });
-  }
-
+  if (request.method !== "POST") return json({error:"Method not allowed"},405);
   try {
-    const { orderId } = await request.json();
-
-    if (typeof orderId !== "string" || !/^[A-Z0-9-]{10,40}$/i.test(orderId)) {
-      return new Response(JSON.stringify({ error: "Order ID required" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
+    const { orderId, checkoutProof } = await request.json();
+    const proof = verify("checkout", checkoutProof);
+    if (!proof || proof.orderId !== orderId || !productFor(proof.productId) || !/^[A-Z0-9-]{10,40}$/i.test(orderId)) {
+      return json({ error: "This checkout session could not be verified. Please contact the store if you already paid." }, 403);
     }
-
-    // Get PayPal access token
     const accessToken = await getPayPalAccessToken();
-    // Capture the order
-    const captureResponse = await fetch(
-      `${paypalBaseUrl()}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`,
-      {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${accessToken}`,
-          "Content-Type": "application/json"
-        }
-      }
-    );
-
-    if (!captureResponse.ok) {
-      const error = await captureResponse.json();
-      console.error("PayPal capture failed:", error);
-      return new Response(JSON.stringify({ error: "Payment capture failed" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
+    const url = paypalBaseUrl() + "/v2/checkout/orders/" + encodeURIComponent(orderId);
+    const headers = { Authorization: "Bearer " + accessToken, "Content-Type": "application/json" };
+    // Read first to make returning to the confirmation page safe after capture.
+    const read = async () => {
+      const result = await fetch(url, {headers});
+      if (!result.ok) throw new Error("PayPal order lookup failed");
+      return result.json();
+    };
+    let order = await read();
+    if (order.status === "APPROVED") {
+      const result = await fetch(url + "/capture", {
+        method: "POST", headers: { ...headers, "PayPal-Request-Id": "lk-" + orderId }, body: "{}"
       });
+      // Always re-read the order; a concurrent capture may already have succeeded.
+      order = await read();
+      if (!result.ok && order.status !== "COMPLETED") return json({error:"Payment capture could not be confirmed. Retry this page, not checkout."}, 409);
     }
-
-    const captureData = await captureResponse.json();
-
-    // Verify payment was successful
-    if (captureData.status !== "COMPLETED" || captureData.purchase_units?.[0]?.payments?.captures?.[0]?.status !== "COMPLETED") {
-      return new Response(JSON.stringify({ error: "Payment not completed" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      });
-    }
-
-    // Extract download info from custom_id
-    let downloadUrl = null;
-    if (captureData.purchase_units?.[0]?.custom_id) {
-      try {
-        const customData = JSON.parse(captureData.purchase_units[0].custom_id);
-        downloadUrl = customData.downloadUrl;
-      } catch (e) {
-        console.error("Failed to parse custom_id:", e);
-      }
-    }
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        orderId,
-        status: captureData.status,
-        amount: captureData.purchase_units?.[0]?.amount?.value,
-        payer: captureData.payer?.email_address,
-        downloadUrl
-      }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }
-    );
+    const capture = verifiedCapture(order, orderId, proof.productId);
+    if (!capture) return json({error:"Payment has not been verified as completed. Retry this page or contact the store."}, 409);
+    const product = productFor(proof.productId);
+    const downloadToken = product.file ? sign("download", { orderId, productId: proof.productId, captureId: capture.id }, 24 * 60 * 60 * 1000) : null;
+    return json({success:true, orderId, status:"COMPLETED", amount:product.price, payer:order.payer?.email_address, productName:product.name, downloadToken});
   } catch (error) {
-    console.error("PayPal capture order error:", error);
-    return new Response(JSON.stringify({ error: error.message === "PayPal credentials not configured" ? "PayPal credentials not configured" : "Payment verification unavailable" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" }
-    });
+    console.error("PayPal order verification failed", error.message);
+    return json({error:"Payment verification unavailable. Please retry this page before purchasing again."}, 503);
   }
 };
-
 export const config = { path: "/api/paypal-capture-order", method: ["POST"] };

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="Payment successful - London Koi Official Website">
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#ff5b6e">
   <title>Payment Successful | London Koi</title>
   <style>
@@ -187,7 +188,7 @@
       <div class="download-section" id="downloadSection" style="display:none;">
         <h2>📥 Download Your Music</h2>
         <p>Your purchase is ready to download:</p>
-        <button class="btn" id="downloadBtn">Download Now</button>
+        <form method="POST" action="/api/music-download"><input type="hidden" name="token" id="downloadToken"><button type="submit" class="btn">Download Now (MP3)</button></form>
       </div>
       
       <div>
@@ -197,13 +198,14 @@
     
     <div id="error" class="success-card" style="display:none;">
       <div style="font-size: 40px; margin-bottom: 20px;">⚠️</div>
-      <h1 style="color: #c62828;">Payment Failed</h1>
+      <h1 style="color: #c62828;">Payment Not Confirmed</h1>
       <div class="error-message" id="errorMessage">
         Something went wrong. Please try again.
       </div>
       <button class="btn btn-secondary" onclick="window.location.href='/#music'">
         Return to Store
       </button>
+      <button class="btn btn-secondary" onclick="window.location.reload()">Retry Confirmation</button>
     </div>
   </div>
 
@@ -224,7 +226,7 @@
         const response = await fetch("/api/paypal-capture-order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ orderId })
+          body: JSON.stringify({ orderId, checkoutProof: sessionStorage.getItem("lk-checkout:" + orderId) })
         });
 
         const result = await response.json();
@@ -243,14 +245,11 @@
         document.getElementById("amount").textContent = `$${result.amount} USD`;
 
         // Show download button if available
-        if (result.downloadUrl) {
+        if (result.downloadToken) {
           const downloadSection = document.getElementById("downloadSection");
           downloadSection.style.display = "block";
           
-          const downloadBtn = document.getElementById("downloadBtn");
-          downloadBtn.onclick = () => {
-            window.location.href = result.downloadUrl;
-          };
+          document.getElementById("downloadToken").value = result.downloadToken;
         }
       } catch (error) {
         console.error("Payment processing error:", error);

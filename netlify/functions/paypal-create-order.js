@@ -1,3 +1,4 @@
+import { productFor, musicStore, sign } from "../lib/music.mjs";
 // PayPal Create Order Function
 // This endpoint creates a PayPal order for checkout
 
@@ -34,34 +35,12 @@ async function getPayPalAccessToken() {
   return data.access_token;
 }
 
-const PRODUCTS = {
-  facetime_remix: {
-    name: "FaceTime Remix",
-    price: "4.99",
-    description: "Digital track"
-  },
-  ride_the_wave: {
-    name: "Ride the Wave",
-    price: "9.99",
-    description: "Digital track"
-  },
-  be_great: {
-    name: "Be Great",
-    price: "7.99",
-    description: "Digital track"
-  },
-  london_koi_tee: {
-    name: "Koi Ware T-Shirt",
-    price: "24.99",
-    description: "Official London Koi merchandise"
-  }
-};
 
 export default async (request) => {
   if (request.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
       status: 405,
-      headers: { "Content-Type": "application/json" }
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
     });
   }
 
@@ -69,14 +48,18 @@ export default async (request) => {
     const { productId } = await request.json();
     const quantity = 1;
 
-    if (!productId || !PRODUCTS[productId]) {
+    if (!productFor(productId)) {
       return new Response(JSON.stringify({ error: "Invalid product ID" }), {
         status: 400,
-        headers: { "Content-Type": "application/json" }
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
       });
     }
 
-    const product = PRODUCTS[productId];
+    const product = productFor(productId);
+    // Never take payment for a digital track that is not ready for delivery.
+    if (product.file && !await musicStore().getMetadata(product.file)) {
+      return Response.json({ error: "This track is temporarily unavailable for download. Please check back." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
     const totalPrice = (parseFloat(product.price) * quantity).toFixed(2);
 
     const accessToken = await getPayPalAccessToken();
@@ -113,14 +96,15 @@ export default async (request) => {
             ],
             custom_id: JSON.stringify({
               productId,
-              downloadUrl: product.downloadUrl || null
+              store: "londonkoi-v1"
             })
           }
         ],
         application_context: {
           return_url: "https://londonkoi.org/payment-success.html",
           cancel_url: "https://londonkoi.org/#music",
-          user_action: "PAY"
+          user_action: "PAY",
+          shipping_preference: product.file ? "NO_SHIPPING" : "GET_FROM_FILE"
         }
       })
     });
@@ -130,7 +114,7 @@ export default async (request) => {
       console.error("PayPal create order failed:", error);
       return new Response(JSON.stringify({ error: "Failed to create PayPal order" }), {
         status: 400,
-        headers: { "Content-Type": "application/json" }
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
       });
     }
 
@@ -142,16 +126,17 @@ export default async (request) => {
     return new Response(JSON.stringify({
       success: true,
       orderId: orderData.id,
-      approvalUrl: approvalLink?.href
+      approvalUrl: approvalLink?.href,
+      checkoutProof: sign("checkout", { orderId: orderData.id, productId }, 24 * 60 * 60 * 1000)
     }), {
       status: 200,
-      headers: { "Content-Type": "application/json" }
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
     });
   } catch (error) {
     console.error("PayPal create order error:", error);
     return new Response(JSON.stringify({ error: error.message === "PayPal credentials not configured" ? "PayPal credentials not configured" : "PayPal checkout unavailable" }), {
       status: 500,
-      headers: { "Content-Type": "application/json" }
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
     });
   }
 };
