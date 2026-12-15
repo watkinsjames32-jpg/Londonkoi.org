@@ -1,62 +1,5 @@
-// PayPal Create Order Function
-// This endpoint creates a PayPal order for checkout
-
-function paypalBaseUrl() {
-  const mode = Netlify.env.get("PAYPAL_MODE") || "sandbox";
-  if (mode !== "sandbox" && mode !== "live") throw new Error("Invalid PAYPAL_MODE");
-  return mode === "live" ? "https://api-m.paypal.com" : "https://api-m.sandbox.paypal.com";
-}
-
-async function getPayPalAccessToken() {
-  const clientId = Netlify.env.get("PAYPAL_CLIENT_ID");
-  const clientSecret = Netlify.env.get("PAYPAL_CLIENT_SECRET");
-  if (!clientId || !clientSecret) {
-    throw new Error("PayPal credentials not configured");
-  }
-
-  const auth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const url = `${paypalBaseUrl()}/v1/oauth2/token`;
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${auth}`,
-      "Content-Type": "application/x-www-form-urlencoded"
-    },
-    body: "grant_type=client_credentials"
-  });
-
-  if (!response.ok) {
-    throw new Error(`PayPal auth failed: ${response.statusText}`);
-  }
-
-  const data = await response.json();
-  return data.access_token;
-}
-
-const PRODUCTS = {
-  facetime_remix: {
-    name: "FaceTime Remix",
-    price: "4.99",
-    description: "Digital track"
-  },
-  ride_the_wave: {
-    name: "Ride the Wave",
-    price: "9.99",
-    description: "Digital track"
-  },
-  be_great: {
-    name: "Be Great",
-    price: "7.99",
-    description: "Digital track"
-  },
-  london_koi_tee: {
-    name: "Koi Ware T-Shirt",
-    price: "24.99",
-    description: "Official London Koi merchandise"
-  }
-};
-
+import { randomBytes } from "node:crypto";
+import { products as PRODUCTS, access as getPayPalAccessToken, base as paypalBaseUrl, asset, sign } from "../lib/paypal.mjs";
 export default async (request) => {
   if (request.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
@@ -69,7 +12,7 @@ export default async (request) => {
     const { productId } = await request.json();
     const quantity = 1;
 
-    if (!productId || !PRODUCTS[productId]) {
+    if (!productId || !Object.hasOwn(PRODUCTS, productId)) {
       return new Response(JSON.stringify({ error: "Invalid product ID" }), {
         status: 400,
         headers: { "Content-Type": "application/json" }
@@ -77,6 +20,8 @@ export default async (request) => {
     }
 
     const product = PRODUCTS[productId];
+    if (product.file) { asset(product); sign("configuration-check"); }
+    const nonce = randomBytes(32).toString("hex");
     const totalPrice = (parseFloat(product.price) * quantity).toFixed(2);
 
     const accessToken = await getPayPalAccessToken();
@@ -113,7 +58,7 @@ export default async (request) => {
             ],
             custom_id: JSON.stringify({
               productId,
-              downloadUrl: product.downloadUrl || null
+              nonceHash: sign(nonce)
             })
           }
         ],
@@ -145,7 +90,7 @@ export default async (request) => {
       approvalUrl: approvalLink?.href
     }), {
       status: 200,
-      headers: { "Content-Type": "application/json" }
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": `lk_order_${orderData.id}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400` }
     });
   } catch (error) {
     console.error("PayPal create order error:", error);

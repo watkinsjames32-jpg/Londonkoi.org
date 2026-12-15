@@ -1,0 +1,21 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {credential,sign,verifiedProduct} from '../netlify/lib/paypal.mjs';
+import capture from '../netlify/functions/paypal-capture-order.js';
+import download from '../netlify/functions/music-download.js';
+const env={PAYPAL_CLIENT_ID:' "abc_123" ',PAYPAL_CLIENT_SECRET:'abc-def',MUSIC_DOWNLOAD_SECRET:'x'.repeat(64),MUSIC_FACETIME_URL:'https://private.example/file'};
+globalThis.Netlify={env:{get:k=>env[k]}};
+const orderId='ABC123456789',nonce='a'.repeat(64),cookie='lk_order_'+orderId+'='+nonce;
+const order={status:'COMPLETED',purchase_units:[{custom_id:JSON.stringify({productId:'facetime_remix',nonceHash:sign(nonce)}),payments:{captures:[{status:'COMPLETED',amount:{value:'4.99',currency_code:'USD'}}]}}]};
+test('credentials trim copied whitespace and quotes, reject invalid internal characters',()=>{assert.equal(credential('PAYPAL_CLIENT_ID'),'abc_123');env.BAD='abc💥';assert.throws(()=>credential('BAD'),/Invalid character/);});
+test('reject pending and incorrect price',()=>{assert.equal(verifiedProduct({...order,status:'APPROVED'}),null);const wrong=structuredClone(order);wrong.purchase_units[0].payments.captures[0].amount.value='0.01';assert.equal(verifiedProduct(wrong),null);});
+test('verified payment yields protected download, tampering and missing session rejected',async()=>{
+ globalThis.fetch=async url=>String(url).includes('oauth2')?Response.json({access_token:'mock'}):String(url).includes('checkout/orders')?Response.json(order):new Response('test audio');
+ const req=c=>new Request('https://londonkoi.org/api/paypal-capture-order',{method:'POST',headers:{cookie:c},body:JSON.stringify({orderId})});
+ assert.equal((await capture(req(''))).status,403);
+ const result=await (await capture(req(cookie))).json();assert.equal(result.success,true);
+ const url='https://londonkoi.org'+result.downloadUrl;
+ assert.equal((await download(new Request(url))).status,403);
+ assert.equal((await download(new Request(url.replace('facetime_remix','be_great'),{headers:{cookie}}))).status,403);
+ const response=await download(new Request(url,{headers:{cookie}}));assert.equal(response.status,200);assert.equal(await response.text(),'test audio');
+});
